@@ -1,0 +1,4 @@
+LIBRARY ZhareShellExt
+EXPORTS
+    DllCanUnloadNow     PRIVATE
+    DllGetClassObject   PRIVATE

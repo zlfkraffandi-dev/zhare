@@ -1,0 +1,26 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Compiled Windows Shell Extension artifacts
+win-shell-ext/*.dll
+win-shell-ext/*.lib
+win-shell-ext/*.exp
+win-shell-ext/*.obj
+win-shell-ext/*.msix
+win-shell-ext/*.cer
+win-shell-ext/*.old
+win-shell-ext/build.bat
+win-shell-ext/pkg/*.png
+
+# Compiled macOS Menu Bar artifacts
+mac-menubar/ZhareMenu
+mac-menubar/*.app/
+
+# OS & Editor junk
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
