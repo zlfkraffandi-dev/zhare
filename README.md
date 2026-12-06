@@ -23,7 +23,7 @@ cd zhare
 node install.mjs
 ```
 
-*(You can also run `bun install.mjs` or `npm run install:app`.)*
+*(You can also run `npm run install:app`.)*
 
 ### What the Auto-Detector Does
 
@@ -36,8 +36,8 @@ node install.mjs
 
 ## Prerequisites
 
-- **Both Windows & macOS:** [Rust (`rustup`)](https://rustup.rs) + [Node.js](https://nodejs.org) (or [Bun](https://bun.sh))
-- **Windows PC (extra):** Visual Studio Build Tools 2022 (Desktop development with C++) + Windows 10/11 SDK (for compiling the native `ZhareShellExt.dll` & Sparse MSIX)
+- **Both Windows & macOS:** [Rust (`rustup`)](https://rustup.rs) + [Node.js](https://nodejs.org) (npm is used for the build)
+- **Windows PC (extra):** Visual Studio Build Tools 2022 with **Desktop development with C++** (required by Rust) + Windows 10/11 SDK (for the native `ZhareShellExt.dll` & Sparse MSIX; skipped gracefully if missing)
 - **macOS (extra):** Xcode Command Line Tools (`xcode-select --install`) for `swiftc` & `osacompile`
 
 ---
@@ -45,8 +45,8 @@ node install.mjs
 ## Post-Install Tips
 
 ### On Windows PC
-1. **Register Windows 11 `App extensions` & Firewall (one-time Admin step):**
-   At the end of `node install.mjs`, run the printed one-liner in PowerShell and click **Yes**:
+1. **Firewall + Windows 11 `App extensions` (one-time Admin step):**
+   `node install.mjs` asks for Admin once near the end — click **Yes**. If you clicked No, run this later:
    ```powershell
    Start-Process powershell -Verb RunAs -ArgumentList '-ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Zhare\register-windows-admin.ps1"'
    ```

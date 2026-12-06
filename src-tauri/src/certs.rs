@@ -22,7 +22,7 @@ pub async fn load_or_create_identity() -> Result<TlsIdentity, String> {
     let key_path = dir.join("key.pem");
     let fp_path = dir.join("fingerprint.txt");
 
-    let (cert_pem, key_pem, fingerprint) =
+    let (mut cert_pem, mut key_pem, mut fingerprint) =
         if cert_path.exists() && key_path.exists() && fp_path.exists() {
             let c = fs::read_to_string(&cert_path).ok();
             let k = fs::read_to_string(&key_path).ok();
@@ -37,9 +37,16 @@ pub async fn load_or_create_identity() -> Result<TlsIdentity, String> {
             generate_and_save(&cert_path, &key_path, &fp_path)?
         };
 
-    let tls_config = RustlsConfig::from_pem(cert_pem.into_bytes(), key_pem.into_bytes())
-        .await
-        .map_err(|e| format!("Failed to build TLS config: {e}"))?;
+    // Corrupt/truncated PEMs on disk would otherwise kill startup: regenerate once.
+    let tls_config = match RustlsConfig::from_pem(cert_pem.clone().into_bytes(), key_pem.clone().into_bytes()).await {
+        Ok(cfg) => cfg,
+        Err(_) => {
+            (cert_pem, key_pem, fingerprint) = generate_and_save(&cert_path, &key_path, &fp_path)?;
+            RustlsConfig::from_pem(cert_pem.into_bytes(), key_pem.into_bytes())
+                .await
+                .map_err(|e| format!("Failed to build TLS config: {e}"))?
+        }
+    };
 
     Ok(TlsIdentity {
         fingerprint,

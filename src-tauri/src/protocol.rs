@@ -15,7 +15,9 @@ pub struct DeviceInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_type: Option<String>,
     pub fingerprint: String,
+    #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default = "default_protocol")]
     pub protocol: String,
     #[serde(default)]
     pub download: bool,

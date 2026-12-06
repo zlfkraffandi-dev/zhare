@@ -171,10 +171,9 @@ fn detect_device_model() -> String {
 
 fn load_settings() -> AppSettings {
     let path = config_dir().join("settings.json");
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
-            return parsed;
-        }
+    let raw = fs::read_to_string(&path).ok();
+    if let Some(parsed) = raw.as_deref().and_then(|r| serde_json::from_str::<AppSettings>(r).ok()) {
+        return parsed;
     }
     let defaults = AppSettings {
         alias: default_alias(),
@@ -184,8 +183,22 @@ fn load_settings() -> AppSettings {
         auto_accept: true,
         favorites: Vec::new(),
     };
-    save_settings(&defaults);
-    defaults
+    // Partial file (e.g. ZhareMenu wrote only {"visibility": ...}): keep its keys over the defaults.
+    let merged = raw
+        .as_deref()
+        .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+        .and_then(|partial| {
+            let mut base = serde_json::to_value(&defaults).ok()?;
+            if let (Some(b), Some(p)) = (base.as_object_mut(), partial.as_object()) {
+                for (k, v) in p {
+                    b.insert(k.clone(), v.clone());
+                }
+            }
+            serde_json::from_value::<AppSettings>(base).ok()
+        })
+        .unwrap_or(defaults);
+    save_settings(&merged);
+    merged
 }
 
 fn save_settings(settings: &AppSettings) {
@@ -205,7 +218,7 @@ fn load_history() -> Vec<HistoryItem> {
     Vec::new()
 }
 
-fn save_history(items: &[HistoryItem]) {
+pub(crate) fn save_history(items: &[HistoryItem]) {
     let path = config_dir().join("history.json");
     if let Ok(raw) = serde_json::to_string_pretty(items) {
         let _ = fs::write(path, raw);

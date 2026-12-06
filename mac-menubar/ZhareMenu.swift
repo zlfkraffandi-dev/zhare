@@ -16,15 +16,15 @@ enum ZhareVisibility: String, Sendable {
 
 private enum ProcessHelper {
     static func isZhareRunning() -> Bool {
-        let byteCount = proc_listallpids(nil, 0)
-        guard byteCount > 0 else { return false }
-        let count = Int(byteCount) / MemoryLayout<pid_t>.size + 32
-        var pids = [pid_t](repeating: 0, count: count)
-        let filledBytes = pids.withUnsafeMutableBufferPointer { buf in
+        // proc_listallpids returns a pid COUNT, not a byte count.
+        let estimate = proc_listallpids(nil, 0)
+        guard estimate > 0 else { return false }
+        var pids = [pid_t](repeating: 0, count: Int(estimate) + 64)
+        let filled = pids.withUnsafeMutableBufferPointer { buf in
             proc_listallpids(buf.baseAddress, Int32(buf.count * MemoryLayout<pid_t>.size))
         }
-        guard filledBytes > 0 else { return false }
-        let actualCount = Int(filledBytes) / MemoryLayout<pid_t>.size
+        guard filled > 0 else { return false }
+        let actualCount = min(Int(filled), pids.count)
         var nameBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         for i in 0..<actualCount {
             let pid = pids[i]
@@ -126,9 +126,18 @@ final class ZhareController: ObservableObject {
     @Published var visibility: ZhareVisibility = .everyone
 
     private var busyUntil: Date = .distantPast
-    nonisolated(unsafe) private var pollTimer: Timer?
+    private var pollTimer: Timer?
+    private static let offKey = "zhareOff"
 
     init() {
+        // Bring the receiver up at login unless the user switched Zhare OFF last time.
+        if !UserDefaults.standard.bool(forKey: Self.offKey) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                if !ProcessHelper.isZhareRunning() {
+                    ProcessHelper.launchZhareHidden()
+                }
+            }
+        }
         refresh(force: true)
         let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -137,10 +146,6 @@ final class ZhareController: ObservableObject {
         }
         timer.tolerance = 0.5
         pollTimer = timer
-    }
-
-    deinit {
-        pollTimer?.invalidate()
     }
 
     func refresh(force: Bool = false) {
@@ -157,6 +162,7 @@ final class ZhareController: ObservableObject {
 
     func setEnabled(_ enabled: Bool) {
         busyUntil = Date().addingTimeInterval(1.2)
+        UserDefaults.standard.set(!enabled, forKey: Self.offKey)
         if enabled {
             SettingsHelper.writeVisibility(visibility)
             isOn = true
@@ -182,6 +188,7 @@ final class ZhareController: ObservableObject {
 
     func selectMode(_ mode: ZhareVisibility) {
         busyUntil = Date().addingTimeInterval(1.5)
+        UserDefaults.standard.set(false, forKey: Self.offKey)
         let changed = SettingsHelper.writeVisibility(mode)
         visibility = mode
         let wasRunning = ProcessHelper.isZhareRunning()

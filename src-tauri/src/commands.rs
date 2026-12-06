@@ -96,9 +96,7 @@ pub async fn cancel_transfer(
     if let Some(flag) = state.send_cancel_flags.read().await.get(&transfer_id) {
         flag.store(true, Ordering::Relaxed);
     }
-    if let Some(session) = state.receive_sessions.read().await.get(&transfer_id) {
-        session.cancelled.store(true, Ordering::Relaxed);
-    }
+    crate::server::cancel_receive_session(state.inner(), &transfer_id, "Cancelled").await;
     Ok(())
 }
 
@@ -197,6 +195,7 @@ pub async fn clear_history(state: State<'_, Arc<AppState>>) -> Result<(), String
     {
         let mut h = state.history.write().await;
         h.clear();
+        crate::state::save_history(&h);
     }
     let _ = state.app_handle.emit("history-updated", Vec::<HistoryItem>::new());
     Ok(())
@@ -312,8 +311,9 @@ pub async fn open_file(path: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/c", "start", "", &path])
+        // explorer.exe opens with the default app; no cmd.exe parsing of &^% and no console flash.
+        std::process::Command::new("explorer")
+            .arg(path.replace('/', "\\"))
             .spawn()
             .map_err(|e| e.to_string())?;
     }

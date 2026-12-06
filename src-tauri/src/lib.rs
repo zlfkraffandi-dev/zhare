@@ -9,6 +9,7 @@ mod state;
 use crate::client::inspect_staged_path;
 use crate::state::AppState;
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem},

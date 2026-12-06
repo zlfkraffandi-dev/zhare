@@ -21,7 +21,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
@@ -74,6 +74,7 @@ pub async fn start_server(state: Arc<AppState>, tls_config: RustlsConfig) -> Res
         .route("/api/localsend/v2/prepare-upload", post(handle_prepare_upload))
         .route("/api/localsend/v2/upload", post(handle_upload))
         .route("/api/localsend/v2/cancel", post(handle_cancel))
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state.clone());
 
     let mut chosen_listener = None;
@@ -608,9 +609,15 @@ async fn handle_cancel(
     State(state): State<Arc<AppState>>,
     Query(q): Query<CancelQuery>,
 ) -> StatusCode {
+    cancel_receive_session(&state, &q.session_id, "Cancelled by sender").await;
+    StatusCode::OK
+}
+
+/// Drops a receive session, aborts its in-flight upload and tells the UI.
+pub async fn cancel_receive_session(state: &Arc<AppState>, session_id: &str, reason: &str) {
     let session = {
         let mut sessions = state.receive_sessions.write().await;
-        sessions.remove(&q.session_id)
+        sessions.remove(session_id)
     };
     if let Some(s) = session {
         s.cancelled.store(true, Ordering::Relaxed);
@@ -628,7 +635,7 @@ async fn handle_cancel(
                 bytes_transferred: s.received_bytes.load(Ordering::Relaxed),
                 total_bytes: s.total_bytes,
                 speed_bps: 0,
-                error_message: Some("Cancelled by sender".to_string()),
+                error_message: Some(reason.to_string()),
                 saved_dir: None,
                 saved_file_path: None,
                 thumbnail: None,
@@ -636,15 +643,36 @@ async fn handle_cancel(
             },
         );
     }
-    StatusCode::OK
+}
+
+/// Makes one path segment valid on NTFS too (a Mac can send `a:b?.txt`, `CON`, trailing dots).
+fn sanitize_segment(seg: &str) -> String {
+    let mut s: String = seg
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
+        .collect();
+    s = s.trim_end_matches(['.', ' ']).to_string();
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        s.insert(0, '_');
+    }
+    s
 }
 
 fn sanitize_relative_path(raw: &str) -> PathBuf {
     let normalized = raw.replace('\\', "/");
     let mut clean = PathBuf::new();
-    for comp in Path::new(&normalized).components() {
-        if let Component::Normal(os) = comp {
-            clean.push(os);
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            continue;
+        }
+        let seg = sanitize_segment(seg);
+        if !seg.is_empty() {
+            clean.push(seg);
         }
     }
     if clean.as_os_str().is_empty() {
@@ -677,4 +705,21 @@ fn resolve_unique_path(base_dir: &Path, raw_name: &str) -> PathBuf {
         }
     }
     parent.join(format!("{stem}-{}{ext}", Uuid::new_v4()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_paths_for_ntfs() {
+        assert_eq!(sanitize_relative_path("../../etc/passwd"), PathBuf::from("etc").join("passwd"));
+        assert_eq!(sanitize_relative_path("a:b?.txt"), PathBuf::from("a_b_.txt"));
+        assert_eq!(sanitize_relative_path("CON.txt"), PathBuf::from("_CON.txt"));
+        assert_eq!(sanitize_relative_path("com1"), PathBuf::from("_com1"));
+        assert_eq!(sanitize_relative_path(r"dir\name. "), PathBuf::from("dir").join("name"));
+        assert_eq!(sanitize_relative_path(r"C:\x.jpg"), PathBuf::from("C_").join("x.jpg"));
+        assert_eq!(sanitize_relative_path(".."), PathBuf::from("file"));
+        assert_eq!(sanitize_relative_path("photo.jpg"), PathBuf::from("photo.jpg"));
+    }
 }

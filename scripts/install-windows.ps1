@@ -14,25 +14,17 @@ foreach ($tool in @("cargo", "rustc")) {
   }
 }
 
-$useBun = [bool](Get-Command "bun" -ErrorAction SilentlyContinue)
-if (-not $useBun -and -not (Get-Command "npm" -ErrorAction SilentlyContinue)) {
-  throw "Missing Bun or Node.js/npm. Install Bun (https://bun.sh) or Node.js (https://nodejs.org) first."
+if (-not (Get-Command "npm" -ErrorAction SilentlyContinue)) {
+  throw "Missing Node.js/npm. Install Node.js (https://nodejs.org) first."
 }
 
 Write-Host "=== [Windows PC] 2. Building Zhare desktop app ===" -ForegroundColor Cyan
 Push-Location $ProjectDir
 try {
-  if ($useBun) {
-    bun install
-    if ($LASTEXITCODE -ne 0) { throw "bun install failed" }
-    bun run tauri build --no-bundle
-    if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
-  } else {
-    npm install
-    if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
-    npx tauri build --no-bundle
-    if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
-  }
+  npm install --no-audit --no-fund
+  if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+  npx tauri build --no-bundle
+  if ($LASTEXITCODE -ne 0) { throw "tauri build failed (needs Rust + Visual Studio Build Tools 'Desktop development with C++')" }
 } finally {
   Pop-Location
 }
@@ -60,22 +52,22 @@ foreach ($lnk in @(
   $sc.Save()
 }
 
-# Classic right-click fallback (HKCU, no Admin needed)
-reg.exe add "HKCU\Software\Classes\*\shell\Zhare" /ve /d "Send with Zhare" /f | Out-Null
-reg.exe add "HKCU\Software\Classes\*\shell\Zhare" /v "Icon" /d "`"$DstExe`",0" /f | Out-Null
-reg.exe add "HKCU\Software\Classes\*\shell\Zhare\command" /ve /d "`"$DstExe`" `"%1`"" /f | Out-Null
-reg.exe add "HKCU\Software\Classes\Directory\shell\Zhare" /ve /d "Send with Zhare" /f | Out-Null
-reg.exe add "HKCU\Software\Classes\Directory\shell\Zhare" /v "Icon" /d "`"$DstExe`",0" /f | Out-Null
-reg.exe add "HKCU\Software\Classes\Directory\shell\Zhare\command" /ve /d "`"$DstExe`" `"%1`"" /f | Out-Null
-
-# Silent auto-start on Windows login
-reg.exe add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "Zhare" /t REG_SZ /d "`"$DstExe`" --hidden" /f | Out-Null
+# Classic right-click fallback + silent login auto-start (HKCU, no Admin needed).
+# Written via .NET: PS 5.1 strips embedded quotes when passing args to reg.exe.
+$cu = [Microsoft.Win32.Registry]::CurrentUser
+foreach ($base in @('Software\Classes\*\shell\Zhare', 'Software\Classes\Directory\shell\Zhare')) {
+  $k = $cu.CreateSubKey($base)
+  $k.SetValue('', 'Send with Zhare')
+  $k.SetValue('Icon', "`"$DstExe`",0")
+  $k.CreateSubKey('command').SetValue('', "`"$DstExe`" `"%1`"")
+}
+$cu.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run').SetValue('Zhare', "`"$DstExe`" --hidden")
 
 Write-Host "=== [Windows PC] 4. Building Windows 11 App Extension (Send with Zhare) ===" -ForegroundColor Cyan
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vcvars = $null
 if (Test-Path $vswhere) {
-  $vsPath = & $vswhere -latest -products * -property installationPath
+  $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
   if ($vsPath) {
     $cand = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
     if (Test-Path $cand) { $vcvars = $cand }
@@ -92,7 +84,7 @@ if ($vcvars -and $makeappx -and $signtool) {
   $buildBat = @"
 @echo off
 call "$vcvars" >nul
-cd /d "$ExtDir"
+cd /d "%~dp0"
 cl.exe /nologo /O2 /MT /LD /EHsc /W3 ZhareShellExt.cpp ZhareShellExt.def /Fe:ZhareShellExt.dll /link ole32.lib shell32.lib shlwapi.lib user32.lib winhttp.lib
 "@
   $batPath = Join-Path $ExtDir "build.bat"
@@ -128,39 +120,61 @@ cl.exe /nologo /O2 /MT /LD /EHsc /W3 ZhareShellExt.cpp ZhareShellExt.def /Fe:Zha
     $msixPath = Join-Path $InstallDir "ZhareShellExt.msix"
     & $makeappx pack /d (Join-Path $ExtDir "pkg") /p $msixPath /nv /o | Out-Null
     & $signtool sign /fd SHA256 /sha1 $cert.Thumbprint $msixPath | Out-Null
-
-    # Write portable elevated registration script for current user
-    $regScript = Join-Path $InstallDir "register-windows-admin.ps1"
-    $regBody = @"
-`$ErrorActionPreference = "Stop"
-`$dir  = "$InstallDir"
-`$cer  = "`$dir\ZhareLocal.cer"
-`$msix = "`$dir\ZhareShellExt.msix"
-`$exe  = "`$dir\zhare.exe"
-Import-Certificate -FilePath `$cer -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
-Import-Certificate -FilePath `$cer -CertStoreLocation "Cert:\LocalMachine\TrustedPeople" | Out-Null
-if (-not (Get-NetFirewallRule -DisplayName "Zhare" -ErrorAction SilentlyContinue)) {
-  New-NetFirewallRule -DisplayName "Zhare" -Direction Inbound -Program `$exe -Action Allow -Profile Private | Out-Null
-}
-Get-AppxPackage -Name "Zhare.ShellExtension" -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue
-Add-AppxPackage -Path `$msix -ExternalLocation `$dir
-Write-Host "Zhare Windows 11 App extension & Firewall registered!" -ForegroundColor Green
-Start-Sleep -Seconds 2
-"@
-    [System.IO.File]::WriteAllText($regScript, $regBody)
-    $builtShellExt = $true
+    $builtShellExt = Test-Path $msixPath
   }
 } else {
   Write-Host "Skipping Windows 11 Sparse MSIX build (Visual Studio Build Tools / Windows SDK not found)." -ForegroundColor Yellow
 }
 
-Write-Host "=== [Windows PC] 5. Launching Zhare silently in System Tray ===" -ForegroundColor Cyan
+# Elevated one-time step: firewall (always) + trust the local cert (only when the MSIX was built).
+# Pure ASCII and path-free ($PSScriptRoot) so PS 5.1 reads it correctly for any username.
+$regScript = Join-Path $InstallDir "register-windows-admin.ps1"
+$regBody = @'
+$ErrorActionPreference = "Stop"
+$dir = $PSScriptRoot
+$exe = Join-Path $dir "zhare.exe"
+$cer = Join-Path $dir "ZhareLocal.cer"
+# Drop any earlier rules for zhare.exe (incl. Block rules from a cancelled firewall prompt)
+Get-NetFirewallApplicationFilter -Program $exe -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+Get-NetFirewallRule -DisplayName "Zhare" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName "Zhare" -Direction Inbound -Program $exe -Action Allow -Profile Private,Domain | Out-Null
+if (Test-Path $cer) {
+  Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
+  Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\TrustedPeople" | Out-Null
+}
+Write-Host "Zhare firewall rule + certificate registered." -ForegroundColor Green
+'@
+[System.IO.File]::WriteAllText($regScript, $regBody)
+
+Write-Host "=== [Windows PC] 5. One-time Admin step (click Yes on the Windows prompt) ===" -ForegroundColor Cyan
+$adminOk = $false
+try {
+  $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$regScript`""
+  $adminOk = ($p.ExitCode -eq 0)
+} catch {
+  Write-Host "Admin step skipped (prompt declined)." -ForegroundColor Yellow
+}
+
+if ($builtShellExt -and $adminOk) {
+  # Per-user package: must be registered from the normal (non-elevated) user session.
+  try {
+    Get-AppxPackage -Name "Zhare.ShellExtension" -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue
+    Add-AppxPackage -Path (Join-Path $InstallDir "ZhareShellExt.msix") -ExternalLocation $InstallDir
+    Write-Host "Windows 11 'App extensions > Send with Zhare' registered." -ForegroundColor Green
+  } catch {
+    Write-Host "App extension registration failed: $($_.Exception.Message)" -ForegroundColor Yellow
+    Write-Host "Classic right-click 'Send with Zhare' (Show more options) and SendTo still work." -ForegroundColor Yellow
+  }
+}
+
+Write-Host "=== [Windows PC] 6. Launching Zhare silently in System Tray ===" -ForegroundColor Cyan
 explorer.exe (Join-Path $InstallDir "Zhare-Background.lnk")
 
 Write-Host ""
 Write-Host "Zhare installed to: $DstExe" -ForegroundColor Green
-if ($builtShellExt) {
+if (-not $adminOk) {
   Write-Host ""
-  Write-Host "One-time Admin step (trust local cert + Windows Firewall + Windows 11 App extensions):" -ForegroundColor Yellow
-  Write-Host "  Start-Process powershell -Verb RunAs -ArgumentList '-ExecutionPolicy Bypass -File `"$InstallDir\register-windows-admin.ps1`"'" -ForegroundColor White
+  Write-Host "Run this once later to allow other devices through Windows Firewall:" -ForegroundColor Yellow
+  Write-Host "  Start-Process powershell -Verb RunAs -ArgumentList '-ExecutionPolicy Bypass -File `"$regScript`"'" -ForegroundColor White
 }
+Write-Host "Tip: set your Wi-Fi network to 'Private' in Windows Settings so Mac/phones can discover this PC." -ForegroundColor DarkGray

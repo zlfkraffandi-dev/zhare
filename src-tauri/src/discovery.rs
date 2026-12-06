@@ -267,10 +267,13 @@ pub async fn register_with_peer(
         return Err(format!("Peer responded with {}", resp.status()));
     }
 
-    let peer_info: DeviceInfo = resp
+    let mut peer_info: DeviceInfo = resp
         .json()
         .await
         .map_err(|e| format!("Invalid register response: {e}"))?;
+    // LocalSend's register/info reply omits port & protocol; use what actually worked.
+    peer_info.port = port;
+    peer_info.protocol = protocol.to_string();
 
     upsert_device_from_info(state, ip, &peer_info).await;
 

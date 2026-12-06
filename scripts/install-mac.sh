@@ -16,23 +16,17 @@ fi
 echo "rustc: $(rustc --version)"
 echo "cargo: $(cargo --version)"
 
-if command -v bun >/dev/null 2>&1; then
-  echo "Using bun: $(bun --version)"
-  bun install
-  bun run tauri build --bundles app
-else
-  echo "bun not found, falling back to npm: $(npm --version)"
-  python3 -c '
-import json
-p = "src-tauri/tauri.conf.json"
-d = json.load(open(p))
-d["build"]["beforeBuildCommand"] = "npm run build"
-d["build"]["beforeDevCommand"] = "npm run dev"
-json.dump(d, open(p, "w"), indent=2)
-'
-  npm install
-  npx tauri build --bundles app
+if ! command -v npm >/dev/null 2>&1; then
+  echo "Missing Node.js/npm. Install it from https://nodejs.org (or 'brew install node') and re-run."
+  exit 1
 fi
+if ! command -v swiftc >/dev/null 2>&1 || ! xcode-select -p >/dev/null 2>&1; then
+  echo "Missing Xcode Command Line Tools. Run: xcode-select --install   then re-run."
+  exit 1
+fi
+echo "npm: $(npm --version)"
+npm install --no-audit --no-fund
+npx tauri build --bundles app
 
 echo "=== 2. Installing /Applications/Zhare.app ==="
 BUILT_APP="$PROJECT_DIR/src-tauri/target/release/bundle/macos/Zhare.app"
